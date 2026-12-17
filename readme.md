@@ -59,6 +59,10 @@ There are four optional flags you can send to these scripts
 
 **--server-at** This allows the scripts to communicate with node-red running on different ports or different location, defaults to ```http://127.0.0.1:1880```
 
+**--src-dir** Folder to extract the source files into, defaults to a /src folder next to flows.json. Useful when flows.json lives on a network share: edit the files locally and only flows.json is written back. A read-only reference copy of flows.json is kept in this folder and refreshed after every extract and collect (editing the copy has no effect), e.g. ```--flows-file y:\data\flows.json --src-dir c:\work\node-red-src```. **Note:** with ```--clean``` this folder is deleted on startup, so point it at a dedicated folder.
+
+**--poll** Check for changes by polling instead of native file system events, every 1000ms by default or ```--poll 500``` for another interval. Recommended when flows.json or the --src-dir folder is on a network drive (SMB/NFS), where native change notifications are often missed.
+
 **--clean** This first removes the /src folder and does a clean extract from flows.json on startup. Don't forget to merge your changes back into node-red using the "review changes" in the node-red editor, as this will overwrite unsaved /src changes if the script re-starts.
 
 **--wrap** This wraps the contents of function files with ```function(msg){ <<function body here>> }``` to allow for testing outside of node-red. If you put your test files in the /src folder, make sure you do **NOT** have the ```--clean``` flag enabled as you will **LOSE** your test files each time the script is run. If wrap is enabled, whitespace only changes do not trigger a collection run.
@@ -199,5 +203,17 @@ Small update to allow extraction of On Start / On Stop with an empty On Message 
 ### version 1.0.10
 
 Updated to extract SQL from postgres nodes.
+
+### version 1.0.11
+
+Added ```--src-dir``` flag to extract the sources into a local folder of your choice (e.g. when flows.json is on a network share). A reference copy of flows.json is kept in that folder.
+
+Added ```--poll``` flag to detect changes by polling, recommended for network drives.
+
+More reliable watcher: changes are queued instead of dropped, local edits are pushed before re-extracting, and only changed files are rewritten.
+
+Fixed ```ERROR-C04 ... not in manifest.json``` on Windows, and for nodes without a name (these are now extracted as ```<type>_<node id>```).
+
+Clearer error messages when the source folder or flows.json cannot be written. See [changes.md](changes.md) for details.
 
 

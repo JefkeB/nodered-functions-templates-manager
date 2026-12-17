@@ -25,7 +25,7 @@ const serverAt = startupProperties.serverAt ?? defaultUrl;
 
 const flowsPath = dirname(flowsFile);
 
-const sourcePath = path.join(flowsPath, 'src');
+const sourcePath = startupProperties.srcDir ? path.resolve(String(startupProperties.srcDir)) : path.join(flowsPath, 'src');
 const manfestFile = path.join(sourcePath, 'manifest.json');
 
 // Collect all files from all subdirectories
@@ -77,7 +77,7 @@ sourceFiles.forEach(file => {
 
     const baseName = file.replace(/\.initialize\./, '.').replace(/\.finalize\./, '.').replace(/\.info\./, '.').replace(/\.vue$/, '').replace(/\.js$/, '').replace(/\.md$/, '').replace(/\.sql$/, '')
 
-    const fileName = baseName.split('/').pop().trim();
+    const fileName = path.basename(baseName).trim();
 
     const flowId = Object.keys(manfest).find(key => manfest[key].fileName === fileName);
 
@@ -198,7 +198,21 @@ sourceFiles.forEach(file => {
 // Report status
 
 if (updatedCount > 0) {
-    fs.writeFileSync(flowsFile, JSON.stringify(flows, null, 4), 'utf8');
+    try {
+        fs.writeFileSync(flowsFile, JSON.stringify(flows, null, 4), 'utf8');
+    } catch (error) {
+        console.error(`ERROR-C07: could not write ${flowsFile} (${error.code}: ${error.message}). Check that you have write access to it.`);
+        process.exit(1);
+    }
+
+    // With --src-dir, keep the reference copy of flows.json in step
+    if (startupProperties.srcDir) {
+        try {
+            fs.copyFileSync(flowsFile, path.join(sourcePath, 'flows.json'));
+        } catch (error) {
+            console.error(`ERROR-C08: could not copy ${flowsFile} to ${sourcePath} (${error.code}: ${error.message})`);
+        }
+    }
 
     // top level await
     (async () => {

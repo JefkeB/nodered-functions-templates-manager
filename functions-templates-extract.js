@@ -25,7 +25,7 @@ const serverAt = startupProperties.serverAt ?? defaultUrl;
 
 const flowsPath = dirname(flowsFile);
 
-const sourcePath = path.join(flowsPath, 'src');
+const sourcePath = startupProperties.srcDir ? path.resolve(String(startupProperties.srcDir)) : path.join(flowsPath, 'src');
 const manfestFile = path.join(sourcePath, 'manifest.json');
 
 // Setup the vars needed for the extraction
@@ -69,7 +69,12 @@ flows.forEach((item) => {
         return
     }
 
-    const sanitizedName = name.replace(/[\/\\]/g, '-');
+    // Unnamed nodes would give a file called ".js" that cannot be collected back, so fall back to type + id
+    if (typeof name !== 'string' || name.trim().length === 0) {
+        name = `${type}_${id}`;
+    }
+
+    const sanitizedName = name.trim().replace(/[\/\\:*?"<>|]/g, '-');
 
     const folderName = folder[item.z] || 'default';
 
@@ -179,19 +184,19 @@ Object.keys(manifest).forEach((id) => {
     }
 
     if (code != null) {
-        fs.writeFileSync(codeFile, code, 'utf8');
+        writeIfChanged(codeFile, code);
     }
 
     if (initialize != null) {
-        fs.writeFileSync(initializeFile, initialize, 'utf8');
+        writeIfChanged(initializeFile, initialize);
     }
 
     if (finalize != null) {
-        fs.writeFileSync(finalizeFile, finalize, 'utf8');
+        writeIfChanged(finalizeFile, finalize);
     }
 
     if (info != null) {
-        fs.writeFileSync(infoFile, info, 'utf8');
+        writeIfChanged(infoFile, info);
     }
 
     // Save space in the manfest file by removing unnecessary properties
@@ -204,6 +209,16 @@ Object.keys(manifest).forEach((id) => {
 // Save the manifest file
 
 fs.writeFileSync(manfestFile, JSON.stringify(manifest, null, 2), 'utf8');
+
+// With --src-dir, keep a reference copy of flows.json next to the sources (edits to the copy are not collected)
+
+if (startupProperties.srcDir) {
+    try {
+        fs.copyFileSync(flowsFile, path.join(sourcePath, 'flows.json'));
+    } catch (error) {
+        console.error(`ERROR-E02: could not copy ${flowsFile} to ${sourcePath} (${error.code}: ${error.message})`);
+    }
+}
 
 let sourceFiles = [];
 
@@ -265,3 +280,16 @@ function getAllFiles(dir, exts, fileList = [], relDir = '') {
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// Only write when the content differs, so unchanged files keep their timestamp and do not trigger a collect
+
+function writeIfChanged(file, content) {
+    try {
+        if (fs.readFileSync(file, 'utf8') === content) {
+            return;
+        }
+    } catch (error) {
+        // file does not exist yet
+    }
+
+    fs.writeFileSync(file, content, 'utf8');
+}

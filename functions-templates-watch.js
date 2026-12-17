@@ -4,6 +4,7 @@ import fs from 'fs-extra';
 import yargs from 'yargs';
 
 import { spawn } from 'child_process';
+import crypto from 'crypto';
 
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
@@ -28,131 +29,148 @@ const serverAt = startupProperties.serverAt ?? defaultUrl;
 
 const flowsPath = dirname(flowsFile);
 
-const sourcePath = path.join(flowsPath, 'src');
+const sourcePath = startupProperties.srcDir ? path.resolve(String(startupProperties.srcDir)) : path.join(flowsPath, 'src');
 
 const extractScript = path.join(currentDirectory, 'functions-templates-extract.js');
 const collectScript = path.join(currentDirectory, 'functions-templates-collect.js');
 
+// Polling: --poll (1000ms) or --poll <ms>. Recommended when flows.json or the sources are on a network drive,
+// where native file change notifications are often missed.
+
+const pollInterval = startupProperties.poll === true
+    ? 1000
+    : Number(startupProperties.poll) > 0 ? Number(startupProperties.poll) : 0;
+
+const usePolling = pollInterval > 0;
+
 // Setup the control and calls for Extract & Collect
+//
+// Extract and collect never run at the same time. Changes that arrive while one is running are queued, not dropped.
+// Collect goes first when both are pending, so local edits are pushed before flows.json is extracted over them.
+// Our own writes to flows.json are recognised by content (hash), not by timing.
 
-let runningExtract = false;
-let rerunExtract = false;
-let runningCollect = false;
-let rerunCollect = false;
+let busy = false;
+let pendingExtract = false;
+let pendingCollect = false;
+let knownFlowsHash = null;
 
-function runExtractChanges() {
-    if (runningCollect) {
-        return;
+function hashFlowsFile() {
+    try {
+        return crypto.createHash('sha1').update(fs.readFileSync(flowsFile)).digest('hex');
+    } catch (error) {
+        return null;
     }
+}
 
-    if (runningExtract) {
-        rerunExtract = true;
-        return;
-    }
+function runScript(script, done) {
+    busy = true;
 
-    runningExtract = true;
-    const proc = spawn('node', [extractScript, ...currentArges], { stdio: 'inherit' });
-    proc.on('close', (code) => {
-        setTimeout(() => {
-            runningExtract = false;
-        }, 1000);
+    const proc = spawn('node', [script, ...currentArges], { stdio: 'inherit' });
 
+    proc.on('close', () => {
+        // Remember the flows.json we are in sync with, so our own write does not trigger an extract
+        knownFlowsHash = hashFlowsFile();
+        busy = false;
 
-        if (rerunExtract) {
-            rerunExtract = false;
-            runExtractChanges();
-        }
+        done?.();
+
+        // Give the watchers a moment to report what the script just wrote, then handle whatever is pending
+        setTimeout(runPending, 300);
     });
 }
 
-function runCollectChanges() {
-    if (runningCollect) {
-        rerunCollect = true;
+function runPending() {
+    if (busy) {
         return;
     }
 
-    runningCollect = true;
+    if (pendingCollect) {
+        pendingCollect = false;
+        runScript(collectScript);
+    } else if (pendingExtract) {
+        pendingExtract = false;
+        runScript(extractScript);
+    }
+}
 
-    const proc = spawn('node', [collectScript, ...currentArges], { stdio: 'inherit' });
+function requestExtract() {
+    pendingExtract = true;
+    runPending();
+}
 
-    proc.on('close', (code) => {
-        setTimeout(() => {
-            runningCollect = false;
-        }, 250);
+function requestCollect() {
+    pendingCollect = true;
+    runPending();
+}
 
-        if (rerunCollect) {
-            rerunCollect = false;
-            runCollectChanges();
-        }
-    });
+// Prepare the /src directory (before the watchers start)
+
+try {
+    if (startupProperties.clean === true && fs.existsSync(sourcePath)) {
+        fs.removeSync(sourcePath);
+
+        console.info(`INFO: cleared /src directory`);
+    }
+
+    fs.ensureDirSync(sourcePath);
+} catch (error) {
+    console.error(`ERROR-W01: could not create ${sourcePath} (${error.code}: ${error.message}). Check that you have write access to ${path.resolve(flowsPath)}.`);
+    process.exit(1);
 }
 
 // Setup filesystem warchers
 
-const watcherForExtract = chokidar.watch(flowsFile, {
+const watchOptions = {
     persistent: true,
     ignoreInitial: true,
+    usePolling,
+    interval: pollInterval || 100,
+    binaryInterval: pollInterval || 300,
     awaitWriteFinish: {
-        stabilityThreshold: 200,
+        // must be longer than the poll interval, otherwise a half-written file can look finished
+        stabilityThreshold: Math.max(500, pollInterval * 2),
         pollInterval: 100
     }
-});
+};
+
+const watcherForExtract = chokidar.watch(flowsFile, watchOptions);
 
 const watcherForCollect = chokidar.watch(sourcePath, {
+    ...watchOptions,
     // ignore .test.js test files
-    // ignored: /.*\.test\.js$/, 
-    persistent: true,
-    ignoreInitial: true,
-    awaitWriteFinish: {
-        stabilityThreshold: 200,
-        pollInterval: 100
-    }
+    // ignored: /.*\.test\.js$/,
 });
 
 watcherForExtract.on('all', (event, filePath) => {
-    if (runningCollect) {
+    if (!filePath.endsWith('.json')) {
+        return;
+    }
+
+    // Skip the change if flows.json is identical to what we last wrote or extracted
+    if (event !== 'unlink' && !busy && hashFlowsFile() === knownFlowsHash) {
         return;
     }
 
     console.info(`INFO: detected change (${event}) in ${filePath.replace(/^.*[\\/]/, '')}.`);
 
-    if (filePath.endsWith('.json')) {
-        runExtractChanges();
-    }
+    requestExtract();
 });
 
 watcherForCollect.on('all', (event, filePath) => {
-    if (runningExtract) {
-        return;
-    }
-
     if (filePath.endsWith('.js') || filePath.endsWith('.vue') || filePath.endsWith('.md') || filePath.endsWith('.sql')) {
-        runCollectChanges();
+        requestCollect();
     }
 });
 
-//
-
-if (startupProperties.clean === true) {
-    if (fs.existsSync(sourcePath)) {
-        fs.removeSync(sourcePath);
-
-        console.info(`INFO: cleared /src directory`);
-    }
-}
-
-if (!fs.existsSync(sourcePath)) {
-    fs.mkdirSync(sourcePath);
-}
-
 // Start the initial run
 
-runExtractChanges();
+requestExtract();
 
 // Report the file status
 
 console.info(`INFO: extracting from ${flowsFile}`);
 console.info(`INFO: collecting From ${sourcePath}`);
+console.info(usePolling ? `INFO: polling for changes every ${pollInterval}ms` : 'INFO: using native file watching (add --poll for network drives)');
 
 
 // Keep the process running and handle process termination
